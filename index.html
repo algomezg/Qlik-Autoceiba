@@ -1829,12 +1829,12 @@ body.edit-mode .dash-section-edit{display:flex}
   </div>
   <div id="segFechasField">
     <div class="fr">
-      <div class="ff"><label>Fecha de separación</label><input type="date" id="segFechaSep"></div>
-      <div class="ff"><label>Fecha de factura</label><input type="date" id="segFechaFact"></div>
+      <div class="ff"><label>Fecha de separación <a href="javascript:void(0)" onclick="document.getElementById('segFechaSep').value=''" style="font-size:10px;color:#CC0001;font-weight:600;text-decoration:none;margin-left:6px">✕ borrar</a></label><input type="date" id="segFechaSep"></div>
+      <div class="ff"><label>Fecha de factura <a href="javascript:void(0)" onclick="document.getElementById('segFechaFact').value=''" style="font-size:10px;color:#CC0001;font-weight:600;text-decoration:none;margin-left:6px">✕ borrar</a></label><input type="date" id="segFechaFact"></div>
     </div>
     <div class="fr">
-      <div class="ff"><label>Fecha de matrícula</label><input type="date" id="segFechaMat"></div>
-      <div class="ff"><label>🚗 Fecha de entrega</label><input type="date" id="segFechaEntrega"></div>
+      <div class="ff"><label>Fecha de matrícula <a href="javascript:void(0)" onclick="document.getElementById('segFechaMat').value=''" style="font-size:10px;color:#CC0001;font-weight:600;text-decoration:none;margin-left:6px">✕ borrar</a></label><input type="date" id="segFechaMat"></div>
+      <div class="ff"><label>🚗 Fecha de entrega <a href="javascript:void(0)" onclick="document.getElementById('segFechaEntrega').value=''" style="font-size:10px;color:#CC0001;font-weight:600;text-decoration:none;margin-left:6px">✕ borrar</a></label><input type="date" id="segFechaEntrega"></div>
     </div>
   </div>
   <div class="fr">
@@ -7356,6 +7356,13 @@ async function syncVinWithInventario(vin, estadoSeg, asesorId){
     updates.sepFecha=today();
     updates.oculto=false;
 
+  } else if(estadoSeg==='Separado'&&v.estado==='FACTURADO'){
+    // Factura anulada/borrada: el VIN vuelve a quedar separado y visible
+    updates.estado='SEPARADO';
+    updates.oculto=false;
+    updates.fechaFactura=null;
+    updates.sepAsesorId=asesorId;
+
   } else if((estadoSeg==='Facturado'||estadoSeg==='Matriculado')){
     // ── OCULTAR del inventario al facturar ──
     updates.estado='FACTURADO';
@@ -7365,7 +7372,9 @@ async function syncVinWithInventario(vin, estadoSeg, asesorId){
     if(!v.sepFecha) updates.sepFecha=today();
 
   } else if(estadoSeg==='Caliente'){
-    return; // Sin cambio en inventario
+    if(v.estado==='FACTURADO'&&v.sepAsesorId===asesorId){
+      updates.estado='DISPONIBLE';updates.sepAsesorId=null;updates.sepFecha=null;updates.sepObs='';updates.oculto=false;updates.fechaFactura=null;
+    } else return; // Sin cambio en inventario
 
   } else if(estadoSeg==='Desistido'&&v.sepAsesorId===asesorId){
     // Liberar vehículo
@@ -7492,7 +7501,7 @@ async function guardarSeg(){
   const nombre=$('segNombre').value.trim();
   if(!nombre){toast('⚠️ El nombre es requerido');return;}
   const vin=$('segVin')?$('segVin').value||null:null;
-  const estado=$('segEstado').value;
+  let estado=$('segEstado').value;
   const asesorId=$('segAsesor').value;
 
   const data={
@@ -7526,6 +7535,30 @@ async function guardarSeg(){
     updatedAt:today()
   };
 
+  // ── FECHAS BORRADAS POR ERROR: ajustar estado y descontar de facturación ──
+  let revertido=false, revertMsgs=[];
+  if($('segEditId').value){
+    const prev=SEGS.find(s=>s._id===$('segEditId').value)||{};
+    const borroFact=prev.fechaFact&&!data.fechaFact;
+    const borroMat =prev.fechaMat &&!data.fechaMat;
+    const borroSep =prev.fechaSep &&!data.fechaSep;
+    const vinFinal=data.vin||null;
+    if(borroMat) revertMsgs.push('se descuenta de MATRÍCULAS del mes');
+    if(borroFact) revertMsgs.push('se descuenta de FACTURACIÓN del mes');
+    if(borroSep) revertMsgs.push('se quita de SEPARADOS');
+    let nuevoEstado=estado;
+    if(borroFact&&(estado==='Facturado'||estado==='Matriculado')) nuevoEstado=vinFinal?'Separado':'Caliente';
+    else if(borroMat&&estado==='Matriculado') nuevoEstado=data.fechaFact?'Facturado':(vinFinal?'Separado':'Caliente');
+    else if(borroSep&&estado==='Separado') nuevoEstado='Caliente';
+    if(borroFact&&data.fechaMat){ data.fechaMat=null; revertMsgs.push('se borra también la fecha de matrícula (no hay matrícula sin factura)'); }
+    if(revertMsgs.length){
+      const extra=nuevoEstado!==estado?`\n\nEl estado pasará de "${estado}" a "${nuevoEstado}".`:'';
+      if(!confirm('Borraste una fecha de '+nombre+':\n• '+revertMsgs.join('\n• ')+extra+'\n\n¿Confirmas el cambio?')) return;
+      if(nuevoEstado!==estado){ estado=nuevoEstado; data.estado=nuevoEstado; revertido=true; }
+      if(estado!=='Desistido') data.motivo='';
+    }
+  }
+
   // ── DUPLICATE VIN CHECK ──
   if(vin){
     const vinDup=SEGS.find(s=>s.vin===vin&&s._id!==($('segEditId').value||'__none__'));
@@ -7547,9 +7580,9 @@ async function guardarSeg(){
     // Fields that should NEVER be cleared when editing
     // vin and vehiculo are ALWAYS updated from the form — never preserved
     // Other fields are protected to avoid accidental clearing
-    const neverClear=['color','cedula','celular','nombre','createdAt',
-      'fechaSep','fechaFact','fechaMat','precio','abonos','cotizado','pruebaRuta',
-      'creditoAprobado','fechaCotizado','fechaPrueba','fechaCredito'];
+    // Las FECHAS (sep, factura, matrícula, cotizado, prueba, crédito) ya NO están protegidas:
+    // si las borras en el formulario, se borran de verdad.
+    const neverClear=['color','cedula','celular','nombre','createdAt','precio','abonos'];
     Object.entries(data).forEach(([k,v])=>{
       // vin and vehiculo: always save whatever is in the form (can be null/empty)
       if(k==='vin'||k==='vehiculo'){
@@ -7597,12 +7630,12 @@ async function guardarSeg(){
   if(vinToSync) await syncVinWithInventario(vinToSync, estado, asesorId);
 
   // 1b. Notify on Separado ONLY when estado changes TO Separado (not on every edit)
-  if(estadoCambio&&estado==='Separado'&&vinToSync){
+  if(estadoCambio&&!revertido&&estado==='Separado'&&vinToSync){
     setTimeout(async()=>{try{await notifSeparado(vinToSync,nombre);}catch(e){}},500);
   }
 
   // 1c. Notify on Facturado — when estado changes TO Facturado
-  if(estadoCambio&&estado==='Facturado'){
+  if(estadoCambio&&!revertido&&estado==='Facturado'){
     setTimeout(async()=>{try{await notifFacturado(vinToSync||'',nombre,asesorId);}catch(e){}},500);
   }
 
@@ -7612,6 +7645,19 @@ async function guardarSeg(){
       await db.collection('inventario').doc(vinToSync).update({estado:'DISPONIBLE',sepAsesorId:null,sepFecha:null,sepObs:'',oculto:false});
     }catch(e){}
     setTimeout(async()=>{try{await notifVinLiberado(vinToSync);}catch(e){}},500);
+  }
+
+  // 1e. Factura revertida: quitar proceso de entrega auto-creado (si no avanzó)
+  if(revertido&&editId&&(estado!=='Facturado'&&estado!=='Matriculado')){
+    const pr=PROCS.find(p=>p.segId===editId||(vinAnterior&&p.vin===vinAnterior&&p.fromSeguimiento));
+    if(pr&&!pr.entregado){
+      const avance=(pr.etapas||[]).filter(e=>e.done&&e.nombre!=='Facturación').length;
+      if(avance===0){
+        try{await db.collection('procesos').doc(pr._id).delete();toast('🗑️ Proceso de entrega eliminado (factura anulada)');}catch(e){}
+      } else {
+        toast('⚠️ El proceso de entrega ya tiene etapas avanzadas — revísalo en Proceso Entrega');
+      }
+    }
   }
 
   // 2. Auto-create proceso de entrega if Facturado
